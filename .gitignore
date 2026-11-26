@@ -1,0 +1,16 @@
+# Python virtual environments & bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Frontend dependencies & builds
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Logs & OS files
+*.log
+.DS_Store
