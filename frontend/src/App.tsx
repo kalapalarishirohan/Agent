@@ -116,7 +116,7 @@ export function App() {
   const hasMessages = messages.length > 0;
 
   return (
-    <div className="relative flex min-h-svh flex-col bg-background text-foreground">
+    <div className="relative flex min-h-svh flex-col bg-neutral-50 text-foreground dark:bg-background">
       <header className="sticky top-0 z-20 flex items-center justify-between px-5 py-3.5">
         <div className="flex items-center gap-2">
           <span className="size-2 rounded-full bg-foreground/80" aria-hidden="true" />
@@ -230,7 +230,7 @@ export function App() {
               <div ref={bottomRef} />
             </div>
 
-            <div className="sticky bottom-0 flex w-full justify-center bg-gradient-to-t from-background via-background/95 to-transparent pt-3 pb-6">
+            <div className="sticky bottom-0 flex w-full justify-center bg-gradient-to-t from-neutral-50 via-neutral-50/95 to-transparent pt-3 pb-6 dark:from-background dark:via-background/95">
               <PromptInput onSubmit={handleSendMessage} placeholder="Ask anything..." />
             </div>
           </>
