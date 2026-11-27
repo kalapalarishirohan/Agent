@@ -10,35 +10,62 @@ interface ChatMessage {
   model?: string;
   effort?: string;
   intent?: string;
+  provider?: string;
   toolUsed?: string | null;
   attachments?: string[];
+}
+
+interface ChatApiResponse {
+  content: string;
+  tool_used?: string | null;
+  metadata?: {
+    intent?: string;
+    provider?: string;
+    model?: string;
+    effort?: string;
+  };
 }
 
 function classifyIntent(message: string): string {
   const text = message.toLowerCase().trim();
   if (
-    ["calculate", "multiply", "divide", "plus", "minus", "add", "subtract"].some((w) =>
+    ["calculate", "multiply", "divide", "plus", "minus", "add", "subtract", "solve"].some((w) =>
       text.includes(w)
-    )
+    ) ||
+    /^\s*[-+]?\d+(?:\.\d+)?(?:\s*[-+*/%^()]+\s*[-+]?\d+(?:\.\d+)?|\s*[()])+\s*\??\s*$/.test(text)
   ) {
     return "calculator";
   }
-  if (["search", "latest", "today", "news"].some((w) => text.includes(w))) {
-    return "web_search";
-  }
-  if (["remember", "do you know me", "what do you know about me"].some((w) => text.includes(w))) {
+  if (
+    ["remember", "my name is", "call me ", "do you know", "what do you know", "what is my name"].some(
+      (w) => text.includes(w)
+    )
+  ) {
     return "memory";
+  }
+  if (["search", "latest", "today", "news", "time", "date"].some((w) => text.includes(w))) {
+    return "web_search";
   }
   return "conversation";
 }
 
 function trySafeArithmetic(message: string): string | null {
-  const expr = message
+  let expr = message
     .toLowerCase()
-    .replace(/\b(calculate|what is|multiply|divide)\b/g, "")
-    .trim();
+    .trim()
+    .replace(/\?$/, "")
+    .replace(/\bdivided\s+by\b/g, "/")
+    .replace(/\bmultiplied\s+by\b/g, "*")
+    .replace(/\btimes\b/g, "*")
+    .replace(/\bplus\b/g, "+")
+    .replace(/\bminus\b/g, "-");
 
-  if (!expr || !/^[0-9+\-*/().\s]+$/.test(expr)) {
+  for (const phrase of ["calculate", "what is", "whats", "what's", "solve", "compute"]) {
+    expr = expr.replaceAll(phrase, " ");
+  }
+
+  expr = expr.replace(/[^0-9+\-*/().\s]/g, "").trim();
+  if (!expr || !/\d/.test(expr) || !/[+\-*/]/.test(expr)) {
     return null;
   }
 
@@ -53,15 +80,92 @@ function trySafeArithmetic(message: string): string | null {
   return null;
 }
 
+function generateClientFallback(
+  message: string,
+  history: ChatMessage[],
+  meta: { model: string; effort: string }
+): ChatApiResponse {
+  const trimmed = message.trim();
+  const lower = trimmed.toLowerCase();
+  const intent = classifyIntent(trimmed);
+
+  if (intent === "calculator") {
+    const calc = trySafeArithmetic(trimmed);
+    if (calc) {
+      return {
+        content: calc,
+        tool_used: "calculator",
+        metadata: { intent, provider: "client-fallback:calculator" },
+      };
+    }
+  }
+
+  if (/\b(time|date|today)\b/.test(lower)) {
+    return {
+      content: `It is currently ${new Date().toLocaleString()}.`,
+      metadata: { intent, provider: "client-fallback:clock" },
+    };
+  }
+
+  const userTurns = history.filter((m) => m.role === "user");
+  if (/\b(previous|earlier|last question|what did i ask)\b/.test(lower)) {
+    const last = userTurns.at(-1)?.content;
+    return {
+      content: last
+        ? `Earlier in this conversation you asked: "${last}".`
+        : "You haven't sent any earlier messages in this conversation yet.",
+      metadata: { intent, provider: "client-fallback" },
+    };
+  }
+
+  if (/^(hi|hello|hey|yo|hola)[!.?]*$/i.test(trimmed)) {
+    return {
+      content:
+        userTurns.length > 0
+          ? `Hello again! We have ${userTurns.length} prompt(s) in this thread. What would you like to work on next?`
+          : "Hello! Ask a question, try a calculation like `calculate 24 * 15`, or start the Python backend (`python server.py`) for full engine + LLM support.",
+      metadata: { intent, provider: "client-fallback" },
+    };
+  }
+
+  return {
+    content: `You asked: "${trimmed}" (selected ${meta.model}, ${meta.effort}). Start \`python server.py\` from the repo root to connect this UI directly to your Python AIEngine and live LLM providers.`,
+    metadata: { intent, provider: "client-fallback" },
+  };
+}
+
 export function App() {
   const { theme, setTheme } = useTheme();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isThinking, setIsThinking] = useState(false);
+  const [backendStatus, setBackendStatus] = useState<"checking" | "connected" | "offline">(
+    "checking"
+  );
+  const [providers, setProviders] = useState<string[]>([]);
+  const [conversationId, setConversationId] = useState(() => `conv-${Date.now()}`);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isThinking]);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/health")
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error("Health check failed"))))
+      .then((data: { status?: string; providers?: string[] }) => {
+        if (!active) return;
+        setBackendStatus(data.status === "ok" ? "connected" : "offline");
+        setProviders(Array.isArray(data.providers) ? data.providers : []);
+      })
+      .catch(() => {
+        if (!active) return;
+        setBackendStatus("offline");
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const isDark =
     theme === "dark" ||
@@ -69,65 +173,94 @@ export function App() {
       typeof window !== "undefined" &&
       window.matchMedia("(prefers-color-scheme: dark)").matches);
 
-  const handleSendMessage = (
+  const handleSendMessage = async (
     message: string,
     meta: { model: string; effort: string; attachments: File[] }
   ) => {
     const attachmentNames = meta.attachments.map((f) => f.name);
+    const trimmed = message.trim();
     const userMsg: ChatMessage = {
       id: `user-${Date.now()}`,
       role: "user",
-      content: message.trim() || `[${attachmentNames.length} image(s) attached]`,
+      content: trimmed || `[${attachmentNames.length} image(s) attached]`,
       attachments: attachmentNames,
     };
 
-    setMessages((prev) => [...prev, userMsg]);
+    const nextHistory = [...messages, userMsg];
+    setMessages(nextHistory);
     setIsThinking(true);
 
-    const intent = classifyIntent(message);
-    window.setTimeout(() => {
-      let content =
-        "The model layer is not connected yet. Your request was successfully processed by the AI engine preview.";
-      let toolUsed: string | null = null;
-
-      if (intent === "calculator") {
-        const calcResult = trySafeArithmetic(message);
-        if (calcResult) {
-          content = calcResult;
-          toolUsed = "calculator";
-        }
+    let reply: ChatApiResponse;
+    try {
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          user_id: "user_001",
+          conversation_id: conversationId,
+          message: trimmed,
+          history: messages.map((m) => ({ role: m.role, content: m.content })),
+          model: meta.model,
+          effort: meta.effort,
+          attachments: attachmentNames,
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(`API returned ${res.status}`);
       }
+      reply = (await res.json()) as ChatApiResponse;
+      setBackendStatus("connected");
+    } catch {
+      setBackendStatus("offline");
+      reply = generateClientFallback(trimmed, messages, meta);
+    }
 
-      const aiMsg: ChatMessage = {
-        id: `ai-${Date.now()}`,
-        role: "assistant",
-        content,
-        model: meta.model,
-        effort: meta.effort,
-        intent,
-        toolUsed,
-      };
+    const aiMsg: ChatMessage = {
+      id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      role: "assistant",
+      content: reply.content,
+      model: meta.model,
+      effort: meta.effort,
+      intent: reply.metadata?.intent ?? classifyIntent(trimmed),
+      provider: reply.metadata?.provider,
+      toolUsed: reply.tool_used ?? null,
+    };
 
-      setMessages((prev) => [...prev, aiMsg]);
-      setIsThinking(false);
-    }, 350);
+    setMessages((prev) => [...prev, aiMsg]);
+    setIsThinking(false);
+  };
+
+  const handleClear = () => {
+    setMessages([]);
+    setConversationId(`conv-${Date.now()}`);
   };
 
   const hasMessages = messages.length > 0;
+  const statusLabel =
+    backendStatus === "connected"
+      ? providers.length > 0
+        ? `API · ${providers[0]}`
+        : "API · local engine"
+      : backendStatus === "offline"
+        ? "Offline fallback"
+        : "Connecting…";
 
   return (
     <div className="relative flex min-h-svh flex-col bg-neutral-50 text-foreground dark:bg-background">
       <header className="sticky top-0 z-20 flex items-center justify-between px-5 py-3.5">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           <span className="size-2 rounded-full bg-foreground/80" aria-hidden="true" />
           <span className="text-sm font-semibold tracking-tight">my-ai</span>
+          <span className="rounded-full border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+            {statusLabel}
+          </span>
         </div>
 
         <div className="flex items-center gap-1.5">
           {hasMessages && (
             <button
               type="button"
-              onClick={() => setMessages([])}
+              onClick={handleClear}
               aria-label="New conversation"
               className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
@@ -157,7 +290,8 @@ export function App() {
               How can I help?
             </h1>
             <p className="mb-7 text-sm text-muted-foreground">
-              Start a conversation or try <code className="rounded bg-muted px-1.5 py-0.5 text-xs">calculate 12 * 8</code>
+              Ask anything, save memory (<code className="rounded bg-muted px-1.5 py-0.5 text-xs">remember ...</code>), or try{" "}
+              <code className="rounded bg-muted px-1.5 py-0.5 text-xs">calculate 12 * 8</code>
             </p>
             <div className="flex w-full justify-center">
               <PromptInput onSubmit={handleSendMessage} placeholder="Ask anything..." />
@@ -173,9 +307,7 @@ export function App() {
               {messages.map((msg) => (
                 <div
                   key={msg.id}
-                  className={
-                    msg.role === "user" ? "flex justify-end" : "flex justify-start"
-                  }
+                  className={msg.role === "user" ? "flex justify-end" : "flex justify-start"}
                 >
                   <div
                     className={
@@ -206,6 +338,12 @@ export function App() {
                           <>
                             <span aria-hidden="true">·</span>
                             <span>intent: {msg.intent}</span>
+                          </>
+                        )}
+                        {msg.provider && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{msg.provider}</span>
                           </>
                         )}
                         {msg.toolUsed && (
