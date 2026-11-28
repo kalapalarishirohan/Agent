@@ -3,6 +3,8 @@ import { Moon, RotateCcw, Sun } from "lucide-react";
 import { PromptInput } from "@/components/ui/ai-chat-input";
 import { useTheme } from "@/components/theme-provider";
 
+const LOCAL_MODELS = ["my-ai Transformer", "my-ai Fast", "my-ai Deep"];
+
 interface ChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -23,6 +25,8 @@ interface ChatApiResponse {
     provider?: string;
     model?: string;
     effort?: string;
+    params?: number;
+    entropy?: number;
   };
 }
 
@@ -122,14 +126,14 @@ function generateClientFallback(
     return {
       content:
         userTurns.length > 0
-          ? `Hello again! We have ${userTurns.length} prompt(s) in this thread. What would you like to work on next?`
-          : "Hello! Ask a question, try a calculation like `calculate 24 * 15`, or start the Python backend (`python server.py`) for full engine + LLM support.",
+          ? `Hello again! We have ${userTurns.length} prompt(s) in this thread. What would you like to ask next?`
+          : "Hello! Start the local Python backend (`python server.py`) to chat directly with your from-scratch PyTorch Transformer (`MyAIModel`), or try `calculate 24 * 15` right here.",
       metadata: { intent, provider: "client-fallback" },
     };
   }
 
   return {
-    content: `You asked: "${trimmed}" (selected ${meta.model}, ${meta.effort}). Start \`python server.py\` from the repo root to connect this UI directly to your Python AIEngine and live LLM providers.`,
+    content: `Received "${trimmed}" (${meta.model} · ${meta.effort}). Start \`python server.py\` from the repo root to run inference and live training on your from-scratch PyTorch model.`,
     metadata: { intent, provider: "client-fallback" },
   };
 }
@@ -141,7 +145,7 @@ export function App() {
   const [backendStatus, setBackendStatus] = useState<"checking" | "connected" | "offline">(
     "checking"
   );
-  const [providers, setProviders] = useState<string[]>([]);
+  const [modelParams, setModelParams] = useState<number | null>(null);
   const [conversationId, setConversationId] = useState(() => `conv-${Date.now()}`);
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -153,10 +157,12 @@ export function App() {
     let active = true;
     fetch("/api/health")
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error("Health check failed"))))
-      .then((data: { status?: string; providers?: string[] }) => {
+      .then((data: { status?: string; params?: number }) => {
         if (!active) return;
         setBackendStatus(data.status === "ok" ? "connected" : "offline");
-        setProviders(Array.isArray(data.providers) ? data.providers : []);
+        if (typeof data.params === "number") {
+          setModelParams(data.params);
+        }
       })
       .catch(() => {
         if (!active) return;
@@ -210,6 +216,9 @@ export function App() {
       }
       reply = (await res.json()) as ChatApiResponse;
       setBackendStatus("connected");
+      if (typeof reply.metadata?.params === "number") {
+        setModelParams(reply.metadata.params);
+      }
     } catch {
       setBackendStatus("offline");
       reply = generateClientFallback(trimmed, messages, meta);
@@ -238,9 +247,9 @@ export function App() {
   const hasMessages = messages.length > 0;
   const statusLabel =
     backendStatus === "connected"
-      ? providers.length > 0
-        ? `API · ${providers[0]}`
-        : "API · local engine"
+      ? modelParams
+        ? `PyTorch · ${modelParams.toLocaleString()} params`
+        : "PyTorch · connected"
       : backendStatus === "offline"
         ? "Offline fallback"
         : "Connecting…";
@@ -289,12 +298,17 @@ export function App() {
             <h1 className="mb-2 text-2xl font-medium tracking-tight text-foreground">
               How can I help?
             </h1>
-            <p className="mb-7 text-sm text-muted-foreground">
-              Ask anything, save memory (<code className="rounded bg-muted px-1.5 py-0.5 text-xs">remember ...</code>), or try{" "}
+            <p className="mb-7 text-center text-sm text-muted-foreground">
+              Ask about attention or transformers, teach with{" "}
+              <code className="rounded bg-muted px-1.5 py-0.5 text-xs">learn: ...</code>, or try{" "}
               <code className="rounded bg-muted px-1.5 py-0.5 text-xs">calculate 12 * 8</code>
             </p>
             <div className="flex w-full justify-center">
-              <PromptInput onSubmit={handleSendMessage} placeholder="Ask anything..." />
+              <PromptInput
+                models={LOCAL_MODELS}
+                onSubmit={handleSendMessage}
+                placeholder="Ask anything..."
+              />
             </div>
           </div>
         ) : (
@@ -369,7 +383,11 @@ export function App() {
             </div>
 
             <div className="sticky bottom-0 flex w-full justify-center bg-gradient-to-t from-neutral-50 via-neutral-50/95 to-transparent pt-3 pb-6 dark:from-background dark:via-background/95">
-              <PromptInput onSubmit={handleSendMessage} placeholder="Ask anything..." />
+              <PromptInput
+                models={LOCAL_MODELS}
+                onSubmit={handleSendMessage}
+                placeholder="Ask anything..."
+              />
             </div>
           </>
         )}

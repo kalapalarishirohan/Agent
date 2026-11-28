@@ -38,7 +38,7 @@ jobs:
           pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple -r requirements.txt
 
       - name: Syntax check Python modules
-        run: python -m compileall -q main.py core model tools tests
+        run: python -m compileall -q main.py server.py core model tools tests
 
       - name: Run Python scripts and unit tests
         env:
@@ -56,17 +56,31 @@ jobs:
         run: |
           python - << 'EOF'
           from core.engine import AIEngine
-          from core.models import AIRequest
+          from core.models import AIRequest, Message
 
           ai = AIEngine()
           calc = ai.process(AIRequest("ci_user", "ci_conv", "calculate 6 * 7"))
           assert calc.content == "The result is 42", f"Unexpected content: {calc.content}"
           assert calc.tool_used == "calculator", f"Unexpected tool: {calc.tool_used}"
 
-          conv = ai.process(AIRequest("ci_user", "ci_conv", "hello"))
+          mem_save = ai.process(AIRequest("ci_user", "ci_conv", "remember my name is Rishi"))
+          assert mem_save.tool_used == "memory"
+
+          mem_read = ai.process(AIRequest("ci_user", "ci_conv", "what do you know about me"))
+          assert "Rishi" in mem_read.content
+
+          conv = ai.process(
+              AIRequest(
+                  "ci_user",
+                  "ci_conv",
+                  "explain self-attention",
+                  history=[Message(role="user", content="hi")],
+              )
+          )
           assert conv.tool_used is None
-          assert "AI engine" in conv.content
-          print("AIEngine smoke test passed.")
+          assert "attention" in conv.content.lower()
+          assert conv.metadata.get("params", 0) > 0
+          print("AIEngine dynamic smoke test passed.")
           EOF
 
   frontend-ci:

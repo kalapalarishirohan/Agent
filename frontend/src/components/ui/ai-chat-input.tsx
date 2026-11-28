@@ -99,9 +99,28 @@ function ModelIcon({ model, className }: { model: string; className?: string }) 
     "GPT 5.5": "dark:invert",
   };
 
+  const iconUrl = icons[model];
+  if (!iconUrl) {
+    return (
+      <svg
+        viewBox="0 0 16 16"
+        fill="none"
+        aria-hidden="true"
+        className={cn("shrink-0", className)}
+      >
+        <path
+          d="M8 1.5L9.65 6.35L14.5 8L9.65 9.65L8 14.5L6.35 9.65L1.5 8L6.35 6.35L8 1.5Z"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+
   return (
     <img
-      src={icons[model] || icons["GPT 5.5"]}
+      src={iconUrl}
       alt=""
       aria-hidden="true"
       className={cn("object-contain", filters[model], className)}
