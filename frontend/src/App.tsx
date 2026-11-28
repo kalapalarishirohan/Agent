@@ -299,7 +299,7 @@ export function App() {
               How can I help?
             </h1>
             <p className="mb-7 text-center text-sm text-muted-foreground">
-              Ask about attention or transformers, teach with{" "}
+              Ask about any Indian/US state or states of matter, teach with{" "}
               <code className="rounded bg-muted px-1.5 py-0.5 text-xs">learn: ...</code>, or try{" "}
               <code className="rounded bg-muted px-1.5 py-0.5 text-xs">calculate 12 * 8</code>
             </p>

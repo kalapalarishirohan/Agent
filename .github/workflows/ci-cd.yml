@@ -73,12 +73,12 @@ jobs:
               AIRequest(
                   "ci_user",
                   "ci_conv",
-                  "explain self-attention",
+                  "what is the capital of Telangana?",
                   history=[Message(role="user", content="hi")],
               )
           )
           assert conv.tool_used is None
-          assert "attention" in conv.content.lower()
+          assert "Hyderabad" in conv.content
           assert conv.metadata.get("params", 0) > 0
           print("AIEngine dynamic smoke test passed.")
           EOF

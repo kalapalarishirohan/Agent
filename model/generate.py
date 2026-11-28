@@ -1,12 +1,22 @@
 from dataclasses import dataclass
-import math
+import os
 import re
 import torch
 import torch.nn.functional as F
 
 from .config import ModelConfig
 from .model import MyAIModel
+from .states_data import (
+    ALL_GEOGRAPHIC_STATES,
+    CONCEPTUAL_STATES,
+    INDIAN_STATES,
+    INDIAN_UNION_TERRITORIES,
+    US_STATES,
+    StateRecord,
+    build_states_training_corpus,
+)
 from .tokenizer import CharacterTokenizer
+from .train import BASE_DIALOGUE_CORPUS, DEFAULT_CHECKPOINT_PATH, train_states_model
 
 
 @dataclass
@@ -62,17 +72,6 @@ _BASE_KNOWLEDGE: list[KnowledgeEntry] = [
     ),
 ]
 
-_TRAINING_CORPUS = "\n".join(
-    [
-        "User: hello\nAI: Hello! I am my-ai, your local PyTorch assistant.",
-        "User: what is attention?\nAI: Self-attention compares queries and keys with a causal mask to mix token values.",
-        "User: how does a transformer work?\nAI: A transformer stacks causal self-attention and feedforward layers with residual connections.",
-        "User: what is a tokenizer?\nAI: A tokenizer converts text characters into integer token IDs for embeddings.",
-        "User: how do embeddings work?\nAI: Embeddings map token IDs and positions into dense vectors.",
-        "User: how does training work?\nAI: Training minimizes cross-entropy loss on next-token prediction using AdamW.",
-    ]
-)
-
 
 def generate_tokens(
     model: MyAIModel,
@@ -102,33 +101,45 @@ def generate_tokens(
 
 
 class LocalNeuralEngine:
-    """Self-contained PyTorch Transformer + local semantic retrieval engine (no external API keys)."""
+    """Self-contained PyTorch Transformer trained on states data + local semantic retrieval."""
 
-    def __init__(self):
+    def __init__(self, checkpoint_path: str = DEFAULT_CHECKPOINT_PATH):
+        self.checkpoint_path = checkpoint_path
         self.learned_facts: list[str] = []
-        self.corpus_text = _TRAINING_CORPUS + "\n" + " ".join(
-            f"{e.topic}: {e.summary} {e.details}" for e in _BASE_KNOWLEDGE
-        )
-        self.tokenizer = CharacterTokenizer(self.corpus_text)
-        self.config = ModelConfig(
-            vocab_size=self.tokenizer.vocab_size,
-            block_size=96,
-            embedding_dim=48,
-            num_heads=4,
-            num_layers=2,
-            dropout=0.0,
-        )
-        torch.manual_seed(42)
-        self.model = MyAIModel(self.config)
+        self.corpus_text = BASE_DIALOGUE_CORPUS + "\n" + build_states_training_corpus()
         self.training_steps = 0
         self.last_loss: float | None = None
-        self._warm_start(steps=25)
+
+        if os.path.exists(self.checkpoint_path):
+            self._load_checkpoint(self.checkpoint_path)
+        else:
+            train_states_model(steps=120, checkpoint_path=self.checkpoint_path)
+            self._load_checkpoint(self.checkpoint_path)
+
+    def _load_checkpoint(self, path: str) -> None:
+        ckpt = torch.load(path, map_location="cpu", weights_only=True)
+        cfg_dict = ckpt["config"]
+        self.config = ModelConfig(**cfg_dict)
+        vocab_chars = ckpt["vocab_chars"]
+
+        self.tokenizer = CharacterTokenizer("".join(vocab_chars))
+        self.tokenizer.characters = list(vocab_chars)
+        self.tokenizer.stoi = {ch: i for i, ch in enumerate(vocab_chars)}
+        self.tokenizer.itos = {i: ch for i, ch in enumerate(vocab_chars)}
+        self.tokenizer.vocab_size = len(vocab_chars)
+
+        self.model = MyAIModel(self.config)
+        self.model.load_state_dict(ckpt["model_state_dict"])
+        self.model.eval()
+
+        self.training_steps = int(ckpt.get("training_steps", 0))
+        self.last_loss = float(ckpt.get("last_loss", 0.0))
 
     def _encode_safe(self, text: str) -> list[int]:
         fallback_id = self.tokenizer.stoi.get(" ", 0)
         return [self.tokenizer.stoi.get(ch, fallback_id) for ch in text]
 
-    def _warm_start(self, steps: int = 25, lr: float = 3e-3) -> float:
+    def _warm_start(self, steps: int = 15, lr: float = 3e-3) -> float:
         encoded = self._encode_safe(self.corpus_text)
         if len(encoded) <= 2:
             return 0.0
@@ -171,6 +182,151 @@ class LocalNeuralEngine:
     def _tokenize_words(self, text: str) -> list[str]:
         return re.findall(r"[a-z0-9_'-]+", text.lower())
 
+    def _format_state_record(self, rec: StateRecord, focus_field: str | None = None) -> str:
+        if focus_field == "capital":
+            return (
+                f"The capital of **{rec.name}** ({rec.kind}, {rec.country}) is **{rec.capital}** "
+                f"(region: {rec.region}, code: `{rec.code}`)."
+            )
+        if focus_field == "code":
+            return f"The official abbreviation/code for **{rec.name}** is **`{rec.code}`** (capital: {rec.capital})."
+        if focus_field == "region":
+            return f"**{rec.name}** ({rec.kind}) is located in **{rec.region}** ({rec.country}), with capital **{rec.capital}**."
+        return (
+            f"**{rec.name}** ({rec.kind}, {rec.country} · `{rec.code}`)\n"
+            f"- **Capital**: {rec.capital}\n"
+            f"- **Region**: {rec.region}\n"
+            f"- **About**: {rec.details}"
+        )
+
+    def _find_matching_states(self, query: str) -> list[StateRecord]:
+        lower = query.lower()
+        matches: list[StateRecord] = []
+        # Sort longest names first so "West Virginia" matches before "Virginia" and "New York" before "York"
+        ordered = sorted(ALL_GEOGRAPHIC_STATES, key=lambda r: len(r.name), reverse=True)
+        matched_spans: list[tuple[int, int]] = []
+
+        for rec in ordered:
+            pattern = rf"\b{re.escape(rec.name.lower())}\b"
+            m = re.search(pattern, lower)
+            if m:
+                span = m.span()
+                if any(not (span[1] <= s[0] or span[0] >= s[1]) for s in matched_spans):
+                    continue
+                matched_spans.append(span)
+                matches.append(rec)
+
+        if not matches:
+            # Check state postal codes when explicitly queried (e.g., "what state is TX?")
+            for rec in ALL_GEOGRAPHIC_STATES:
+                if re.search(rf"\b{re.escape(rec.code)}\b", query):
+                    matches.append(rec)
+        return matches
+
+    def _resolve_states_query(self, query: str) -> str | None:
+        lower = query.lower().strip()
+
+        # 1. Conceptual states (states of matter, React/software state, AI hidden state)
+        if "state of matter" in lower or "states of matter" in lower or any(
+            w in lower for w in ("solid", "liquid", "plasma", "bose-einstein")
+        ):
+            return CONCEPTUAL_STATES[0][2]
+        if any(p in lower for p in ("react state", "application state", "finite state", "usestate", "state management")):
+            return CONCEPTUAL_STATES[1][2]
+        if any(p in lower for p in ("hidden state", "state in ai", "state in neural")):
+            return CONCEPTUAL_STATES[2][2]
+        if "all kinds of states" in lower or "types of states" in lower:
+            return (
+                "**Types of States Covered by my-ai**\n"
+                f"- **India**: {len(INDIAN_STATES)} States and {len(INDIAN_UNION_TERRITORIES)} Union Territories\n"
+                f"- **United States**: {len(US_STATES)} US States\n"
+                "- **Physics**: States of Matter (Solid, Liquid, Gas, Plasma, Bose-Einstein Condensate)\n"
+                "- **Computing & AI**: Application/UI State, Finite State Machines, and Transformer Hidden States"
+            )
+
+        # 2. Counts & full lists
+        if any(p in lower for p in ("how many states in india", "how many indian states", "number of states in india")):
+            return (
+                f"India has **{len(INDIAN_STATES)} states** and **{len(INDIAN_UNION_TERRITORIES)} union territories** "
+                "(36 total administrative divisions)."
+            )
+        if any(p in lower for p in ("how many us states", "how many states in the us", "how many states in america", "how many states in usa")):
+            return f"The United States has **{len(US_STATES)} states**."
+        if any(p in lower for p in ("union territories", "union territory")) and any(
+            w in lower for w in ("list", "all", "what are", "name")
+        ):
+            items = ", ".join(f"{r.name} ({r.capital})" for r in INDIAN_UNION_TERRITORIES)
+            return f"**{len(INDIAN_UNION_TERRITORIES)} Indian Union Territories** (with capitals):\n{items}"
+        if "indian states" in lower and any(w in lower for w in ("list", "all", "what are", "name")):
+            items = ", ".join(f"{r.name} ({r.capital})" for r in INDIAN_STATES)
+            return f"**{len(INDIAN_STATES)} Indian States** (with capitals):\n{items}"
+        if any(p in lower for p in ("us states", "american states", "united states")) and any(
+            w in lower for w in ("list", "all", "what are", "name")
+        ):
+            items = ", ".join(f"{r.name} ({r.code})" for r in US_STATES)
+            return f"**{len(US_STATES)} US States**:\n{items}"
+
+        # 3. Regional filtering (e.g., "states in South India", "Northeast Indian states", "Midwest US states")
+        region_keywords = (
+            ("south india", "South India"),
+            ("southern india", "South India"),
+            ("north india", "North India"),
+            ("northern india", "North India"),
+            ("northeast india", "Northeast India"),
+            ("north east india", "Northeast India"),
+            ("east india", "East India"),
+            ("west india", "West India"),
+            ("central india", "Central India"),
+            ("midwest", "Midwest US"),
+            ("new england", "New England US"),
+            ("southeast", "Southeast US"),
+            ("southwest", "Southwest US"),
+            ("mountain west", "Mountain West US"),
+            ("pacific northwest", "Pacific Northwest US"),
+            ("west coast", "West Coast US"),
+            ("mid-atlantic", "Mid-Atlantic US"),
+            ("south central", "South Central US"),
+        )
+        if "state" in lower or "states" in lower:
+            for needle, canonical_region in region_keywords:
+                if needle in lower:
+                    matched_region = [
+                        r for r in ALL_GEOGRAPHIC_STATES if r.region.lower() == canonical_region.lower()
+                    ]
+                    if matched_region:
+                        listed = "\n".join(
+                            f"- **{r.name}** ({r.kind}) — Capital: {r.capital}" for r in matched_region
+                        )
+                        return f"**States/Territories in {canonical_region}** ({len(matched_region)}):\n{listed}"
+
+        # 4. Direct or comparison state matches
+        matched_states = self._find_matching_states(query)
+        if len(matched_states) >= 2 and any(w in lower for w in ("compare", "difference", "vs", "versus", "and")):
+            rows = [self._format_state_record(rec) for rec in matched_states[:3]]
+            return "\n\n".join(rows)
+
+        if matched_states:
+            rec = matched_states[0]
+            if any(w in lower for w in ("capital", "headquarter")):
+                return self._format_state_record(rec, focus_field="capital")
+            if any(w in lower for w in ("abbreviation", "postal", "code", "short form")):
+                return self._format_state_record(rec, focus_field="code")
+            if any(w in lower for w in ("region", "where is", "located", "part of")):
+                return self._format_state_record(rec, focus_field="region")
+            return self._format_state_record(rec)
+
+        # 5. Reverse lookup by capital city (e.g. "Which state has capital Austin?")
+        if any(w in lower for w in ("capital", "which state", "whose capital", "what state")):
+            for rec in sorted(ALL_GEOGRAPHIC_STATES, key=lambda r: len(r.capital), reverse=True):
+                cap_clean = rec.capital.split("(")[0].strip().lower()
+                if cap_clean and re.search(rf"\b{re.escape(cap_clean)}\b", lower):
+                    return (
+                        f"**{rec.capital}** is the capital of **{rec.name}** "
+                        f"({rec.kind}, {rec.country} · `{rec.code}`, {rec.region})."
+                    )
+
+        return None
+
     def _retrieve_knowledge(self, query: str) -> list[tuple[float, str, str]]:
         query_words = self._tokenize_words(query)
         if not query_words:
@@ -183,13 +339,19 @@ class LocalNeuralEngine:
             )
             docs.append((entry.topic, f"{entry.summary} {entry.details}", doc_words))
 
+        for rec in ALL_GEOGRAPHIC_STATES:
+            text = f"{rec.name} ({rec.kind}, {rec.country}, code {rec.code}): Capital {rec.capital}, Region {rec.region}. {rec.details}"
+            docs.append((rec.name, text, self._tokenize_words(text)))
+
+        for title, kws, desc in CONCEPTUAL_STATES:
+            docs.append((title, desc, self._tokenize_words(f"{title} {kws} {desc}")))
+
         for idx, fact in enumerate(self.learned_facts, start=1):
             docs.append((f"Learned Fact #{idx}", fact, self._tokenize_words(fact)))
 
         vocab = sorted(set(query_words).union(*(d[2] for d in docs)))
         word_to_idx = {w: i for i, w in enumerate(vocab)}
 
-        # Compute TF-IDF vectors in PyTorch tensors
         num_docs = len(docs)
         doc_matrix = torch.zeros((num_docs, len(vocab)), dtype=torch.float32)
         for row, (_, _, words) in enumerate(docs):
@@ -240,7 +402,9 @@ class LocalNeuralEngine:
 
     def _compose_code_or_howto(self, message: str) -> str | None:
         lower = message.lower()
-        if "python" in lower and any(k in lower for k in ("function", "example", "code", "sort", "fibonacci", "reverse")):
+        if "python" in lower and any(
+            k in lower for k in ("function", "example", "code", "sort", "fibonacci", "reverse")
+        ):
             if "fibonacci" in lower:
                 return (
                     "Here is an iterative Python Fibonacci function:\n\n"
@@ -273,17 +437,20 @@ class LocalNeuralEngine:
         lower = text.lower()
         prior_user_msgs = [m["content"] for m in context[:-1] if m.get("role") == "user"]
 
-        # Handle explicit local training or model inspection commands
         if lower in ("model status", "status", "model info", "architecture"):
             reply = (
                 f"**my-ai Local Transformer Status**\n"
+                f"- Checkpoint: `{os.path.basename(self.checkpoint_path)}`\n"
                 f"- Architecture: {self.config.num_layers} Transformer blocks, "
                 f"{self.config.num_heads} attention heads, dim={self.config.embedding_dim}, "
                 f"block_size={self.config.block_size}\n"
                 f"- Vocabulary: {self.config.vocab_size} characters\n"
                 f"- Parameters: {self.model.parameter_count():,}\n"
                 f"- Training steps: {self.training_steps} (loss: {self.last_loss})\n"
-                f"- Learned facts: {len(self.learned_facts)}"
+                f"- States indexed: {len(INDIAN_STATES)} Indian States, "
+                f"{len(INDIAN_UNION_TERRITORIES)} UTs, {len(US_STATES)} US States, "
+                f"+ {len(CONCEPTUAL_STATES)} conceptual state domains\n"
+                f"- Learned session facts: {len(self.learned_facts)}"
             )
             return reply, {
                 "provider": "my-ai:pytorch-transformer",
@@ -294,23 +461,21 @@ class LocalNeuralEngine:
         if lower.startswith(("learn:", "teach:", "train:")):
             fact = text.split(":", 1)[1].strip()
             if not fact:
-                return "Provide text after `learn:` (for example: `learn: Python uses indentation for blocks`).", {
-                    "provider": "my-ai:pytorch-trainer"
-                }
+                return (
+                    "Provide text after `learn:` (for example: `learn: Python uses indentation for blocks`).",
+                    {"provider": "my-ai:pytorch-trainer"},
+                )
             stats = self.train_on_text(fact, steps=20)
             return (
-                f"Learned and ran {stats['steps_run']} PyTorch AdamW step(s) on \"{fact}\".\n"
-                f"Total training steps: {stats['total_steps']} · current loss: {stats['loss']}."
+                f'Learned and ran {stats["steps_run"]} PyTorch AdamW step(s) on "{fact}".\n'
+                f'Total training steps: {stats["total_steps"]} · current loss: {stats["loss"]}.'
             ), {
                 "provider": "my-ai:pytorch-trainer",
                 "params": stats["params"],
                 "loss": stats["loss"],
             }
 
-        # Run real PyTorch Transformer forward pass + sampling
         neural_sample, entropy = self._neural_probe(text, effort)
-        matches = self._retrieve_knowledge(text)
-        code_snippet = self._compose_code_or_howto(text)
 
         name_hint = ""
         for mem in reversed(memories):
@@ -323,13 +488,13 @@ class LocalNeuralEngine:
             if prior_user_msgs:
                 reply = (
                     f"{greet}We have {len(prior_user_msgs)} previous message(s) in this thread. "
-                    f"My local Transformer ({self.model.parameter_count():,} params) is ready—what would you like to ask or teach next?"
+                    f"My local Transformer ({self.model.parameter_count():,} params) is ready—ask about any Indian/US state, states of matter, AI concepts, or math."
                 )
             else:
                 reply = (
-                    f"{greet}I'm **my-ai**, running locally from scratch on your PyTorch Transformer "
-                    f"({self.model.parameter_count():,} params, loss {self.last_loss}). "
-                    "Ask a question, run math, save memory (`remember ...`), or teach me new facts (`learn: ...`)."
+                    f"{greet}I'm **my-ai**, trained locally on your PyTorch Transformer "
+                    f"({self.model.parameter_count():,} params, loss {self.last_loss}) with all {len(INDIAN_STATES)} Indian states, "
+                    f"{len(INDIAN_UNION_TERRITORIES)} UTs, {len(US_STATES)} US states, and conceptual states. Ask me anything!"
                 )
             return reply, {
                 "provider": "my-ai:pytorch-transformer",
@@ -345,6 +510,22 @@ class LocalNeuralEngine:
                 reply = f"Here are your recent prompts in this session:\n{listed}"
             return reply, {"provider": "my-ai:context", "entropy": entropy}
 
+        # 1. Exact/structured States QA
+        state_answer = self._resolve_states_query(text)
+        if state_answer:
+            if effort == "Max Effort" and neural_sample:
+                state_answer += f"\n\nNeural continuation probe (entropy {entropy}): `{neural_sample}`"
+            return state_answer, {
+                "provider": "my-ai:states-trained",
+                "params": self.model.parameter_count(),
+                "entropy": entropy,
+                "loss": self.last_loss,
+            }
+
+        # 2. Code snippets & TF-IDF knowledge retrieval
+        matches = self._retrieve_knowledge(text)
+        code_snippet = self._compose_code_or_howto(text)
+
         parts: list[str] = []
         if code_snippet:
             parts.append(code_snippet)
@@ -354,32 +535,23 @@ class LocalNeuralEngine:
             for _, topic, body in matches[:top_count]:
                 parts.append(f"**{topic}**: {body}")
         elif not code_snippet:
-            # Synthesize a direct dynamic response from query structure + context + memory + PyTorch probe
             question_words = self._tokenize_words(text)
             focus = " ".join(question_words[:6]) if question_words else text
-            context_note = (
-                f" Continuing from \"{prior_user_msgs[-1][:50]}\","
-                if prior_user_msgs
-                else ""
-            )
-            memory_note = (
-                f" Keeping your saved note in mind ({memories[-1]})."
-                if memories
-                else ""
-            )
+            context_note = f' Continuing from "{prior_user_msgs[-1][:50]}",' if prior_user_msgs else ""
+            memory_note = f" Keeping your saved note in mind ({memories[-1]})." if memories else ""
             if text.endswith("?") or lower.startswith(("how ", "why ", "what ", "when ", "explain ", "describe ")):
                 parts.append(
                     f"Regarding **{focus}**:{context_note}{memory_note} "
                     f"I ran this through `MyAIModel` ({self.model.parameter_count():,} params, token entropy {entropy}), "
-                    f"and I don't yet have a dedicated local knowledge entry for \"{focus}\". "
-                    f"You can teach me directly with `learn: <fact about {focus}>` and I will train on it immediately."
+                    f'and I don\'t yet have a local knowledge entry for "{focus}". '
+                    f"Teach me directly with `learn: <fact about {focus}>` and I will train on it immediately."
                 )
             else:
                 parts.append(
-                    f"Processed \"{text}\"{context_note}{memory_note} with `MyAIModel` "
+                    f'Processed "{text}"{context_note}{memory_note} with `MyAIModel` '
                     f"({self.config.num_layers} layers, {self.config.num_heads} heads, entropy {entropy}). "
                     f"Next-token continuation sample: `{neural_sample or '...'}`\n\n"
-                    "Tip: Use `learn: <fact>` to train me on new domain knowledge, `remember <fact>` for session memory, or `model status` to inspect weights."
+                    "Tip: Ask about any Indian/US state, `states of matter`, `learn: <fact>`, `remember <fact>`, or `model status`."
                 )
 
         if effort == "Max Effort" and matches and neural_sample:

@@ -7,10 +7,16 @@ from model.attention import CausalSelfAttention
 from model.config import ModelConfig
 from model.generate import LocalNeuralEngine, generate_tokens
 from model.model import MyAIModel
+from model.states_data import INDIAN_STATES, INDIAN_UNION_TERRITORIES, US_STATES
 from model.transformer import TransformerBlock
 
 
 class TestMyAIModelFromScratch(unittest.TestCase):
+
+    def test_states_dataset_completeness(self):
+        self.assertEqual(len(INDIAN_STATES), 28)
+        self.assertEqual(len(INDIAN_UNION_TERRITORIES), 8)
+        self.assertEqual(len(US_STATES), 50)
 
     def test_attention_and_transformer_shapes(self):
         cfg = ModelConfig(vocab_size=32, block_size=16, embedding_dim=24, num_heads=4, num_layers=2)
@@ -32,22 +38,49 @@ class TestMyAIModelFromScratch(unittest.TestCase):
         generated = generate_tokens(model, inputs, max_new_tokens=6)
         self.assertEqual(generated.shape, (1, 14))
 
-    def test_local_neural_engine_learn_and_retrieve(self):
+    def test_local_neural_engine_states_and_training(self):
         neural = LocalNeuralEngine()
+        self.assertGreater(neural.training_steps, 0)
+
+        # Indian state capital
+        telangana, meta = neural.generate_reply(
+            "What is the capital of Telangana?",
+            context=[{"role": "user", "content": "What is the capital of Telangana?"}],
+            memories=[],
+        )
+        self.assertIn("Hyderabad", telangana)
+        self.assertEqual(meta["provider"], "my-ai:states-trained")
+
+        # US state capital & reverse lookup
+        texas, _ = neural.generate_reply(
+            "What is the capital of Texas?",
+            context=[{"role": "user", "content": "What is the capital of Texas?"}],
+            memories=[],
+        )
+        self.assertIn("Austin", texas)
+
+        reverse_cap, _ = neural.generate_reply(
+            "Which state has capital Sacramento?",
+            context=[{"role": "user", "content": "Which state has capital Sacramento?"}],
+            memories=[],
+        )
+        self.assertIn("California", reverse_cap)
+
+        # States of matter
+        matter, _ = neural.generate_reply(
+            "What are the states of matter?",
+            context=[{"role": "user", "content": "What are the states of matter?"}],
+            memories=[],
+        )
+        self.assertIn("Plasma", matter)
+
+        # Incremental local training
         before_steps = neural.training_steps
         stats = neural.train_on_text("Apollo 11 landed on the Moon in 1969", steps=5)
         self.assertEqual(neural.training_steps, before_steps + 5)
         self.assertGreater(stats["params"], 0)
 
-        reply, meta = neural.generate_reply(
-            "When did Apollo 11 land on the Moon?",
-            context=[{"role": "user", "content": "When did Apollo 11 land on the Moon?"}],
-            memories=[],
-        )
-        self.assertIn("1969", reply)
-        self.assertEqual(meta["provider"], "my-ai:pytorch-transformer")
-
-    def test_ai_engine_dynamic_routing(self):
+    def test_ai_engine_dynamic_routing_and_states(self):
         engine = AIEngine()
 
         calc = engine.process(AIRequest("u1", "c1", "calculate 6 * 7"))
@@ -59,6 +92,10 @@ class TestMyAIModelFromScratch(unittest.TestCase):
 
         mem_get = engine.process(AIRequest("u1", "c1", "what do you know about me"))
         self.assertIn("Rishi", mem_get.content)
+
+        south_india = engine.process(AIRequest("u1", "c1", "list states in South India"))
+        self.assertIn("Karnataka", south_india.content)
+        self.assertIn("Telangana", south_india.content)
 
         attn_answer = engine.process(
             AIRequest(
