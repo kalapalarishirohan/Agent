@@ -1,4 +1,4 @@
-"""Persistent stdio bridge between the Rust `yugma` terminal CLI and the PyTorch YUGMA engine."""
+"""Minimal PyTorch YUGMA neural worker for the Rust orchestrator."""
 
 import json
 import os
@@ -8,8 +8,7 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from core.engine import AIEngine
-from core.models import AIRequest, Message
+from model.generate import LocalNeuralEngine
 
 
 def _escape_field(value: str) -> str:
@@ -22,17 +21,13 @@ def _escape_field(value: str) -> str:
 
 
 def main() -> None:
-    engine = AIEngine()
-    neural = engine.neural_engine
+    neural = LocalNeuralEngine()
     params = neural.model.parameter_count()
     steps = neural.training_steps
     loss = neural.last_loss if neural.last_loss is not None else 0.0
 
-    # Signal readiness to the Rust CLI host
     sys.stdout.write(f"READY\t{params}\t{steps}\t{loss}\n")
     sys.stdout.flush()
-
-    history: list[Message] = []
 
     for raw_line in sys.stdin:
         line = raw_line.strip()
@@ -41,53 +36,45 @@ def main() -> None:
         try:
             payload = json.loads(line)
         except Exception as exc:
-            sys.stdout.write(f"ERR\t{_escape_field(f'Invalid request: {exc}')}\n")
+            sys.stdout.write(f"ERR\t{_escape_field(f'Invalid payload: {exc}')}\n")
             sys.stdout.flush()
             continue
 
-        cmd = payload.get("cmd", "chat")
-        if cmd == "clear":
-            history.clear()
-            engine.memory_manager.memories.clear()
-            sys.stdout.write("CLEARED\n")
-            sys.stdout.flush()
-            continue
-
+        cmd = payload.get("cmd", "infer")
         if cmd == "exit":
             break
 
         message = str(payload.get("message") or "").strip()
-        if not message:
-            sys.stdout.write("ERR\tEmpty message\n")
-            sys.stdout.flush()
-            continue
+        effort = str(payload.get("effort") or "Medium")
+        context = payload.get("context") or []
+        memories = [str(m) for m in (payload.get("memories") or [])]
 
-        request = AIRequest(
-            user_id="terminal_user",
-            conversation_id="terminal_session",
+        if cmd == "status":
+            message = "model status"
+        elif cmd == "train":
+            message = f"learn: {message}"
+
+        content, meta = neural.generate_reply(
             message=message,
-            history=list(history),
-            metadata={"model": "YUGMA", "effort": str(payload.get("effort") or "Medium")},
+            context=context,
+            memories=memories,
+            effort=effort,
         )
-        response = engine.process(request)
 
-        history.append(Message(role="user", content=message))
-        history.append(Message(role="assistant", content=response.content))
-
-        intent = str(response.metadata.get("intent") or "conversation")
-        provider = str(response.metadata.get("provider") or "YUGMA")
-        tool_used = str(response.tool_used or "")
-        resp_params = str(response.metadata.get("params") or neural.model.parameter_count())
+        provider = str(meta.get("provider") or "YUGMA:pytorch-transformer")
+        resp_params = str(meta.get("params") or neural.model.parameter_count())
+        entropy = str(meta.get("entropy") or "")
+        resp_loss = str(meta.get("loss") or (neural.last_loss or ""))
 
         sys.stdout.write(
             "\t".join(
                 [
                     "REPLY",
-                    _escape_field(intent),
                     _escape_field(provider),
-                    _escape_field(tool_used),
                     _escape_field(resp_params),
-                    _escape_field(response.content),
+                    _escape_field(entropy),
+                    _escape_field(resp_loss),
+                    _escape_field(content),
                 ]
             )
             + "\n"

@@ -141,9 +141,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple -r requirements.txt
 
-      - name: Build Rust CLI
+      - name: Test and build Rust orchestrator CLI
         working-directory: cli
-        run: cargo build --release
+        run: |
+          cargo test
+          cargo build --release
 
       - name: Smoke test YUGMA terminal binary
         env:
