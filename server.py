@@ -31,7 +31,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                 200,
                 {
                     "status": "ok",
-                    "engine": "my-ai:pytorch-transformer",
+                    "model": "YUGMA",
+                    "engine": "YUGMA:pytorch-transformer",
                     "params": engine.neural_engine.model.parameter_count(),
                     "training_steps": engine.neural_engine.training_steps,
                     "loss": engine.neural_engine.last_loss,
@@ -102,7 +103,7 @@ def main() -> None:
     host = os.getenv("HOST", "127.0.0.1")
     port = int(os.getenv("PORT", "8000"))
     server = ThreadingHTTPServer((host, port), ChatHandler)
-    print(f"my-ai local engine server listening on http://{host}:{port}")
+    print(f"YUGMA local engine server listening on http://{host}:{port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -73,14 +73,15 @@ jobs:
               AIRequest(
                   "ci_user",
                   "ci_conv",
-                  "what is the capital of Telangana?",
+                  "how should students use active recall?",
                   history=[Message(role="user", content="hi")],
               )
           )
           assert conv.tool_used is None
-          assert "Hyderabad" in conv.content
+          assert "active recall" in conv.content.lower()
+          assert conv.metadata.get("model") == "YUGMA"
           assert conv.metadata.get("params", 0) > 0
-          print("AIEngine dynamic smoke test passed.")
+          print("YUGMA dynamic smoke test passed.")
           EOF
 
   frontend-ci:

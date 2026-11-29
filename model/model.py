@@ -7,7 +7,8 @@ from .embeddings import TokenEmbedding
 from .transformer import TransformerBlock
 
 
-class MyAIModel(nn.Module):
+class YUGMA(nn.Module):
+    """YUGMA decoder-only Transformer trained from scratch in PyTorch."""
 
     def __init__(self, config: ModelConfig):
         super().__init__()
@@ -49,3 +50,6 @@ class MyAIModel(nn.Module):
 
     def parameter_count(self) -> int:
         return sum(p.numel() for p in self.parameters())
+
+
+MyAIModel = YUGMA

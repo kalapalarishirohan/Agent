@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 @dataclass
 class ModelConfig:
+    model_name: str = "YUGMA"
     vocab_size: int = 128
     block_size: int = 128
     embedding_dim: int = 64

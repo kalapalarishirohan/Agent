@@ -5,7 +5,7 @@ import torch
 import torch.nn.functional as F
 
 from .config import ModelConfig
-from .model import MyAIModel
+from .model import YUGMA
 from .states_data import (
     ALL_GEOGRAPHIC_STATES,
     CONCEPTUAL_STATES,
@@ -15,8 +15,9 @@ from .states_data import (
     StateRecord,
     build_states_training_corpus,
 )
+from .students_data import STUDENT_TOPICS, build_students_training_corpus
 from .tokenizer import CharacterTokenizer
-from .train import BASE_DIALOGUE_CORPUS, DEFAULT_CHECKPOINT_PATH, train_states_model
+from .train import BASE_DIALOGUE_CORPUS, DEFAULT_CHECKPOINT_PATH, train_yugma_model
 
 
 @dataclass
@@ -50,7 +51,7 @@ _BASE_KNOWLEDGE: list[KnowledgeEntry] = [
         topic="Embeddings",
         keywords=("embedding", "embeddings", "vector", "position", "positional", "representation"),
         summary="Embeddings convert discrete token IDs and sequence positions into dense continuous vectors.",
-        details="MyAIModel combines TokenEmbedding (model/embeddings.py) with learned positional embeddings up to block_size so the Transformer knows both token identity and order.",
+        details="YUGMA combines TokenEmbedding (model/embeddings.py) with learned positional embeddings up to block_size so the Transformer knows both token identity and order.",
     ),
     KnowledgeEntry(
         topic="Training & Loss",
@@ -60,27 +61,27 @@ _BASE_KNOWLEDGE: list[KnowledgeEntry] = [
     ),
     KnowledgeEntry(
         topic="Neural Networks & AI",
-        keywords=("ai", "artificial intelligence", "neural", "deep learning", "pytorch", "machine learning", "llm"),
-        summary="Neural language models learn statistical and structural patterns across text directly in PyTorch tensors without relying on external APIs.",
-        details="This project builds its own local AI stack: an intent router, tool execution, session memory, and a PyTorch decoder-only Transformer (MyAIModel).",
+        keywords=("ai", "artificial intelligence", "neural", "deep learning", "pytorch", "machine learning", "llm", "yugma"),
+        summary="YUGMA is a self-contained PyTorch Transformer trained from scratch without external API keys.",
+        details="This project builds its own local AI stack: an intent router, tool execution, session memory, and the YUGMA PyTorch decoder-only Transformer.",
     ),
     KnowledgeEntry(
         topic="Python & Software Engineering",
         keywords=("python", "code", "function", "class", "api", "backend", "server", "react", "typescript", "frontend"),
         summary="Clean modular software separates routing, tools, neural inference, HTTP transport, and UI state into focused components.",
-        details="Here, server.py exposes /api/chat over Python's ThreadingHTTPServer, core/engine.py orchestrates tools and MyAIModel, and frontend/ renders the React + TypeScript chat interface.",
+        details="Here, server.py exposes /api/chat over Python's ThreadingHTTPServer, core/engine.py orchestrates tools and YUGMA, and frontend/ renders the React + TypeScript chat interface.",
     ),
 ]
 
 
 def generate_tokens(
-    model: MyAIModel,
+    model: YUGMA,
     token_ids: torch.Tensor,
     max_new_tokens: int = 32,
     temperature: float = 0.8,
     top_k: int | None = 16,
 ) -> torch.Tensor:
-    """Autoregressively sample token IDs from MyAIModel."""
+    """Autoregressively sample token IDs from YUGMA."""
     model.eval()
     idx = token_ids
     with torch.no_grad():
@@ -101,24 +102,33 @@ def generate_tokens(
 
 
 class LocalNeuralEngine:
-    """Self-contained PyTorch Transformer trained on states data + local semantic retrieval."""
+    """YUGMA self-contained PyTorch Transformer trained on student & states knowledge."""
+
+    MODEL_NAME = "YUGMA"
 
     def __init__(self, checkpoint_path: str = DEFAULT_CHECKPOINT_PATH):
         self.checkpoint_path = checkpoint_path
         self.learned_facts: list[str] = []
-        self.corpus_text = BASE_DIALOGUE_CORPUS + "\n" + build_states_training_corpus()
+        self.corpus_text = (
+            BASE_DIALOGUE_CORPUS
+            + "\n"
+            + build_students_training_corpus()
+            + "\n"
+            + build_states_training_corpus()
+        )
         self.training_steps = 0
         self.last_loss: float | None = None
 
         if os.path.exists(self.checkpoint_path):
             self._load_checkpoint(self.checkpoint_path)
         else:
-            train_states_model(steps=120, checkpoint_path=self.checkpoint_path)
+            train_yugma_model(steps=150, checkpoint_path=self.checkpoint_path)
             self._load_checkpoint(self.checkpoint_path)
 
     def _load_checkpoint(self, path: str) -> None:
         ckpt = torch.load(path, map_location="cpu", weights_only=True)
-        cfg_dict = ckpt["config"]
+        cfg_dict = dict(ckpt["config"])
+        cfg_dict.setdefault("model_name", self.MODEL_NAME)
         self.config = ModelConfig(**cfg_dict)
         vocab_chars = ckpt["vocab_chars"]
 
@@ -128,7 +138,7 @@ class LocalNeuralEngine:
         self.tokenizer.itos = {i: ch for i, ch in enumerate(vocab_chars)}
         self.tokenizer.vocab_size = len(vocab_chars)
 
-        self.model = MyAIModel(self.config)
+        self.model = YUGMA(self.config)
         self.model.load_state_dict(ckpt["model_state_dict"])
         self.model.eval()
 
@@ -202,7 +212,6 @@ class LocalNeuralEngine:
     def _find_matching_states(self, query: str) -> list[StateRecord]:
         lower = query.lower()
         matches: list[StateRecord] = []
-        # Sort longest names first so "West Virginia" matches before "Virginia" and "New York" before "York"
         ordered = sorted(ALL_GEOGRAPHIC_STATES, key=lambda r: len(r.name), reverse=True)
         matched_spans: list[tuple[int, int]] = []
 
@@ -217,7 +226,6 @@ class LocalNeuralEngine:
                 matches.append(rec)
 
         if not matches:
-            # Check state postal codes when explicitly queried (e.g., "what state is TX?")
             for rec in ALL_GEOGRAPHIC_STATES:
                 if re.search(rf"\b{re.escape(rec.code)}\b", query):
                     matches.append(rec)
@@ -226,7 +234,6 @@ class LocalNeuralEngine:
     def _resolve_states_query(self, query: str) -> str | None:
         lower = query.lower().strip()
 
-        # 1. Conceptual states (states of matter, React/software state, AI hidden state)
         if "state of matter" in lower or "states of matter" in lower or any(
             w in lower for w in ("solid", "liquid", "plasma", "bose-einstein")
         ):
@@ -237,14 +244,13 @@ class LocalNeuralEngine:
             return CONCEPTUAL_STATES[2][2]
         if "all kinds of states" in lower or "types of states" in lower:
             return (
-                "**Types of States Covered by my-ai**\n"
+                "**Types of States Covered by YUGMA**\n"
                 f"- **India**: {len(INDIAN_STATES)} States and {len(INDIAN_UNION_TERRITORIES)} Union Territories\n"
                 f"- **United States**: {len(US_STATES)} US States\n"
                 "- **Physics**: States of Matter (Solid, Liquid, Gas, Plasma, Bose-Einstein Condensate)\n"
                 "- **Computing & AI**: Application/UI State, Finite State Machines, and Transformer Hidden States"
             )
 
-        # 2. Counts & full lists
         if any(p in lower for p in ("how many states in india", "how many indian states", "number of states in india")):
             return (
                 f"India has **{len(INDIAN_STATES)} states** and **{len(INDIAN_UNION_TERRITORIES)} union territories** "
@@ -266,7 +272,6 @@ class LocalNeuralEngine:
             items = ", ".join(f"{r.name} ({r.code})" for r in US_STATES)
             return f"**{len(US_STATES)} US States**:\n{items}"
 
-        # 3. Regional filtering (e.g., "states in South India", "Northeast Indian states", "Midwest US states")
         region_keywords = (
             ("south india", "South India"),
             ("southern india", "South India"),
@@ -299,7 +304,6 @@ class LocalNeuralEngine:
                         )
                         return f"**States/Territories in {canonical_region}** ({len(matched_region)}):\n{listed}"
 
-        # 4. Direct or comparison state matches
         matched_states = self._find_matching_states(query)
         if len(matched_states) >= 2 and any(w in lower for w in ("compare", "difference", "vs", "versus", "and")):
             rows = [self._format_state_record(rec) for rec in matched_states[:3]]
@@ -315,7 +319,6 @@ class LocalNeuralEngine:
                 return self._format_state_record(rec, focus_field="region")
             return self._format_state_record(rec)
 
-        # 5. Reverse lookup by capital city (e.g. "Which state has capital Austin?")
         if any(w in lower for w in ("capital", "which state", "whose capital", "what state")):
             for rec in sorted(ALL_GEOGRAPHIC_STATES, key=lambda r: len(r.capital), reverse=True):
                 cap_clean = rec.capital.split("(")[0].strip().lower()
@@ -327,12 +330,37 @@ class LocalNeuralEngine:
 
         return None
 
+    def _resolve_student_overview(self, query: str) -> str | None:
+        lower = query.lower().strip()
+        if any(
+            p in lower
+            for p in (
+                "student topics",
+                "all student",
+                "help students",
+                "what can you help students",
+                "student guide",
+                "topics for students",
+            )
+        ):
+            by_cat: dict[str, list[str]] = {}
+            for t in STUDENT_TOPICS:
+                by_cat.setdefault(t.category, []).append(t.title)
+            lines = [f"- **{cat}**: {', '.join(titles)}" for cat, titles in by_cat.items()]
+            return "**YUGMA Student Knowledge Coverage**\n" + "\n".join(lines)
+        return None
+
     def _retrieve_knowledge(self, query: str) -> list[tuple[float, str, str]]:
         query_words = self._tokenize_words(query)
         if not query_words:
             return []
 
         docs: list[tuple[str, str, list[str]]] = []
+        for topic in STUDENT_TOPICS:
+            doc_text = f"[{topic.category}] {topic.summary} {topic.details}"
+            kw_text = f"{topic.title} {topic.category} {' '.join(topic.keywords)} {doc_text}"
+            docs.append((topic.title, doc_text, self._tokenize_words(kw_text)))
+
         for entry in _BASE_KNOWLEDGE:
             doc_words = self._tokenize_words(
                 f"{entry.topic} {' '.join(entry.keywords)} {entry.summary} {entry.details}"
@@ -377,7 +405,7 @@ class LocalNeuralEngine:
         return ranked
 
     def _neural_probe(self, prompt: str, effort: str | None) -> tuple[str, float]:
-        """Run a real forward pass + autoregressive sampling step on MyAIModel."""
+        """Run a real forward pass + autoregressive sampling step on YUGMA."""
         encoded = self._encode_safe(prompt[-64:] or " ")
         x = torch.tensor([encoded], dtype=torch.long)
         tokens_to_sample = 12 if effort == "Low" else 28 if effort == "Max Effort" else 18
@@ -439,7 +467,7 @@ class LocalNeuralEngine:
 
         if lower in ("model status", "status", "model info", "architecture"):
             reply = (
-                f"**my-ai Local Transformer Status**\n"
+                f"**{self.MODEL_NAME} Local Transformer Status**\n"
                 f"- Checkpoint: `{os.path.basename(self.checkpoint_path)}`\n"
                 f"- Architecture: {self.config.num_layers} Transformer blocks, "
                 f"{self.config.num_heads} attention heads, dim={self.config.embedding_dim}, "
@@ -447,13 +475,14 @@ class LocalNeuralEngine:
                 f"- Vocabulary: {self.config.vocab_size} characters\n"
                 f"- Parameters: {self.model.parameter_count():,}\n"
                 f"- Training steps: {self.training_steps} (loss: {self.last_loss})\n"
+                f"- Student domains: {len(STUDENT_TOPICS)} comprehensive student modules\n"
                 f"- States indexed: {len(INDIAN_STATES)} Indian States, "
                 f"{len(INDIAN_UNION_TERRITORIES)} UTs, {len(US_STATES)} US States, "
                 f"+ {len(CONCEPTUAL_STATES)} conceptual state domains\n"
                 f"- Learned session facts: {len(self.learned_facts)}"
             )
             return reply, {
-                "provider": "my-ai:pytorch-transformer",
+                "provider": "YUGMA:pytorch-transformer",
                 "params": self.model.parameter_count(),
                 "loss": self.last_loss,
             }
@@ -463,14 +492,14 @@ class LocalNeuralEngine:
             if not fact:
                 return (
                     "Provide text after `learn:` (for example: `learn: Python uses indentation for blocks`).",
-                    {"provider": "my-ai:pytorch-trainer"},
+                    {"provider": "YUGMA:pytorch-trainer"},
                 )
             stats = self.train_on_text(fact, steps=20)
             return (
-                f'Learned and ran {stats["steps_run"]} PyTorch AdamW step(s) on "{fact}".\n'
+                f'YUGMA learned and ran {stats["steps_run"]} PyTorch AdamW step(s) on "{fact}".\n'
                 f'Total training steps: {stats["total_steps"]} · current loss: {stats["loss"]}.'
             ), {
-                "provider": "my-ai:pytorch-trainer",
+                "provider": "YUGMA:pytorch-trainer",
                 "params": stats["params"],
                 "loss": stats["loss"],
             }
@@ -488,16 +517,27 @@ class LocalNeuralEngine:
             if prior_user_msgs:
                 reply = (
                     f"{greet}We have {len(prior_user_msgs)} previous message(s) in this thread. "
-                    f"My local Transformer ({self.model.parameter_count():,} params) is ready—ask about any Indian/US state, states of matter, AI concepts, or math."
+                    f"**YUGMA** ({self.model.parameter_count():,} params) is ready—ask about student subjects, study tips, exams, interviews, states, or math."
                 )
             else:
                 reply = (
-                    f"{greet}I'm **my-ai**, trained locally on your PyTorch Transformer "
-                    f"({self.model.parameter_count():,} params, loss {self.last_loss}) with all {len(INDIAN_STATES)} Indian states, "
-                    f"{len(INDIAN_UNION_TERRITORIES)} UTs, {len(US_STATES)} US states, and conceptual states. Ask me anything!"
+                    f"{greet}I'm **YUGMA**, your from-scratch PyTorch AI ({self.model.parameter_count():,} params, loss {self.last_loss}) "
+                    f"trained across {len(STUDENT_TOPICS)} student modules (study methods, Math, Physics, Chemistry, Biology, CS/DSA, resumes & interviews) "
+                    f"and all {len(INDIAN_STATES)} Indian states, {len(INDIAN_UNION_TERRITORIES)} UTs, and {len(US_STATES)} US states."
                 )
             return reply, {
-                "provider": "my-ai:pytorch-transformer",
+                "provider": "YUGMA:pytorch-transformer",
+                "params": self.model.parameter_count(),
+                "entropy": entropy,
+            }
+
+        if any(p in lower for p in ("who are you", "what are you", "what is yugma")):
+            reply = (
+                f"I am **YUGMA**, a custom PyTorch Transformer ({self.model.parameter_count():,} parameters) built from scratch without external API keys. "
+                f"I'm trained on student academics, study strategies, career/interview prep, and all Indian & US states."
+            )
+            return reply, {
+                "provider": "YUGMA:pytorch-transformer",
                 "params": self.model.parameter_count(),
                 "entropy": entropy,
             }
@@ -508,21 +548,28 @@ class LocalNeuralEngine:
             else:
                 listed = "\n".join(f"- {q}" for q in prior_user_msgs[-5:])
                 reply = f"Here are your recent prompts in this session:\n{listed}"
-            return reply, {"provider": "my-ai:context", "entropy": entropy}
+            return reply, {"provider": "YUGMA:context", "entropy": entropy}
 
-        # 1. Exact/structured States QA
-        state_answer = self._resolve_states_query(text)
-        if state_answer:
-            if effort == "Max Effort" and neural_sample:
-                state_answer += f"\n\nNeural continuation probe (entropy {entropy}): `{neural_sample}`"
-            return state_answer, {
-                "provider": "my-ai:states-trained",
+        student_overview = self._resolve_student_overview(text)
+        if student_overview:
+            return student_overview, {
+                "provider": "YUGMA:student-trained",
                 "params": self.model.parameter_count(),
                 "entropy": entropy,
                 "loss": self.last_loss,
             }
 
-        # 2. Code snippets & TF-IDF knowledge retrieval
+        state_answer = self._resolve_states_query(text)
+        if state_answer:
+            if effort == "Max Effort" and neural_sample:
+                state_answer += f"\n\nYUGMA continuation probe (entropy {entropy}): `{neural_sample}`"
+            return state_answer, {
+                "provider": "YUGMA:states-trained",
+                "params": self.model.parameter_count(),
+                "entropy": entropy,
+                "loss": self.last_loss,
+            }
+
         matches = self._retrieve_knowledge(text)
         code_snippet = self._compose_code_or_howto(text)
 
@@ -542,23 +589,23 @@ class LocalNeuralEngine:
             if text.endswith("?") or lower.startswith(("how ", "why ", "what ", "when ", "explain ", "describe ")):
                 parts.append(
                     f"Regarding **{focus}**:{context_note}{memory_note} "
-                    f"I ran this through `MyAIModel` ({self.model.parameter_count():,} params, token entropy {entropy}), "
-                    f'and I don\'t yet have a local knowledge entry for "{focus}". '
-                    f"Teach me directly with `learn: <fact about {focus}>` and I will train on it immediately."
+                    f"YUGMA ran this through its PyTorch Transformer ({self.model.parameter_count():,} params, token entropy {entropy}), "
+                    f'and doesn\'t yet have a dedicated local entry for "{focus}". '
+                    f"Teach YUGMA directly with `learn: <fact about {focus}>` and it will train on it immediately."
                 )
             else:
                 parts.append(
-                    f'Processed "{text}"{context_note}{memory_note} with `MyAIModel` '
+                    f'YUGMA processed "{text}"{context_note}{memory_note} '
                     f"({self.config.num_layers} layers, {self.config.num_heads} heads, entropy {entropy}). "
                     f"Next-token continuation sample: `{neural_sample or '...'}`\n\n"
-                    "Tip: Ask about any Indian/US state, `states of matter`, `learn: <fact>`, `remember <fact>`, or `model status`."
+                    "Tip: Ask about `student topics`, Physics/Math/CS/Biology concepts, Indian/US states, `learn: <fact>`, `remember <fact>`, or `model status`."
                 )
 
         if effort == "Max Effort" and matches and neural_sample:
-            parts.append(f"Neural continuation probe (entropy {entropy}): `{neural_sample}`")
+            parts.append(f"YUGMA continuation probe (entropy {entropy}): `{neural_sample}`")
 
         return "\n\n".join(parts), {
-            "provider": "my-ai:pytorch-transformer",
+            "provider": "YUGMA:pytorch-transformer",
             "params": self.model.parameter_count(),
             "entropy": entropy,
             "loss": self.last_loss,

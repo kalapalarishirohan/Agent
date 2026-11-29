@@ -34,12 +34,8 @@ class AIEngine:
         memories = self.memory_manager.get_memories(request.user_id)
         decision = self.orchestrator.decide(intent)
 
-        requested_model = request.metadata.get("model")
+        requested_model = request.metadata.get("model") or "YUGMA"
         effort = request.metadata.get("effort")
-        if requested_model == "my-ai Fast" and not effort:
-            effort = "Low"
-        elif requested_model == "my-ai Deep":
-            effort = "Max Effort"
 
         # 1. Calculator tool
         if decision["action"] == "tool" and decision["tool"] == "calculator":
@@ -52,7 +48,8 @@ class AIEngine:
                         tool_used="calculator",
                         metadata={
                             "intent": intent,
-                            "provider": "tool:calculator",
+                            "model": requested_model,
+                            "provider": "YUGMA:calculator",
                             "expression": expression,
                         },
                     )
@@ -65,7 +62,7 @@ class AIEngine:
             return self.response_processor.process(
                 reply,
                 tool_used="memory",
-                metadata={"intent": intent, "provider": "core:memory"},
+                metadata={"intent": intent, "model": requested_model, "provider": "YUGMA:memory"},
             )
 
         # 3. Local clock / date queries
@@ -76,10 +73,10 @@ class AIEngine:
                 return self.response_processor.process(
                     f"It is currently {now.strftime('%A, %B %d, %Y at %I:%M %p')}.",
                     tool_used="clock",
-                    metadata={"intent": intent, "provider": "core:clock"},
+                    metadata={"intent": intent, "model": requested_model, "provider": "YUGMA:clock"},
                 )
 
-        # 4. Self-contained from-scratch PyTorch Transformer + local retrieval engine
+        # 4. Self-contained from-scratch YUGMA PyTorch Transformer + local retrieval engine
         reply, neural_meta = self.neural_engine.generate_reply(
             message=request.message,
             context=context,
@@ -90,7 +87,7 @@ class AIEngine:
             reply,
             metadata={
                 "intent": intent,
-                "model": requested_model or "my-ai Transformer",
+                "model": requested_model,
                 "effort": effort or "Medium",
                 **neural_meta,
             },

@@ -3,7 +3,7 @@ import { Moon, RotateCcw, Sun } from "lucide-react";
 import { PromptInput } from "@/components/ui/ai-chat-input";
 import { useTheme } from "@/components/theme-provider";
 
-const LOCAL_MODELS = ["my-ai Transformer", "my-ai Fast", "my-ai Deep"];
+const YUGMA_MODELS = ["YUGMA"];
 
 interface ChatMessage {
   id: string;
@@ -99,7 +99,7 @@ function generateClientFallback(
       return {
         content: calc,
         tool_used: "calculator",
-        metadata: { intent, provider: "client-fallback:calculator" },
+        metadata: { intent, model: "YUGMA", provider: "YUGMA:client-calculator" },
       };
     }
   }
@@ -107,7 +107,7 @@ function generateClientFallback(
   if (/\b(time|date|today)\b/.test(lower)) {
     return {
       content: `It is currently ${new Date().toLocaleString()}.`,
-      metadata: { intent, provider: "client-fallback:clock" },
+      metadata: { intent, model: "YUGMA", provider: "YUGMA:client-clock" },
     };
   }
 
@@ -118,7 +118,7 @@ function generateClientFallback(
       content: last
         ? `Earlier in this conversation you asked: "${last}".`
         : "You haven't sent any earlier messages in this conversation yet.",
-      metadata: { intent, provider: "client-fallback" },
+      metadata: { intent, model: "YUGMA", provider: "YUGMA:client-fallback" },
     };
   }
 
@@ -126,15 +126,15 @@ function generateClientFallback(
     return {
       content:
         userTurns.length > 0
-          ? `Hello again! We have ${userTurns.length} prompt(s) in this thread. What would you like to ask next?`
-          : "Hello! Start the local Python backend (`python server.py`) to chat directly with your from-scratch PyTorch Transformer (`MyAIModel`), or try `calculate 24 * 15` right here.",
-      metadata: { intent, provider: "client-fallback" },
+          ? `Hello again! We have ${userTurns.length} prompt(s) in this thread. What would you like to ask YUGMA next?`
+          : "Hello! I'm YUGMA. Start the Python backend (`python server.py`) to run full YUGMA PyTorch inference across all student & states knowledge, or try `calculate 24 * 15` right here.",
+      metadata: { intent, model: "YUGMA", provider: "YUGMA:client-fallback" },
     };
   }
 
   return {
-    content: `Received "${trimmed}" (${meta.model} · ${meta.effort}). Start \`python server.py\` from the repo root to run inference and live training on your from-scratch PyTorch model.`,
-    metadata: { intent, provider: "client-fallback" },
+    content: `YUGMA received "${trimmed}" (${meta.effort}). Start \`python server.py\` from the repo root to run inference and live training on the trained YUGMA PyTorch model.`,
+    metadata: { intent, model: "YUGMA", provider: "YUGMA:client-fallback" },
   };
 }
 
@@ -206,7 +206,7 @@ export function App() {
           conversation_id: conversationId,
           message: trimmed,
           history: messages.map((m) => ({ role: m.role, content: m.content })),
-          model: meta.model,
+          model: "YUGMA",
           effort: meta.effort,
           attachments: attachmentNames,
         }),
@@ -228,7 +228,7 @@ export function App() {
       id: `ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       role: "assistant",
       content: reply.content,
-      model: meta.model,
+      model: "YUGMA",
       effort: meta.effort,
       intent: reply.metadata?.intent ?? classifyIntent(trimmed),
       provider: reply.metadata?.provider,
@@ -248,8 +248,8 @@ export function App() {
   const statusLabel =
     backendStatus === "connected"
       ? modelParams
-        ? `PyTorch · ${modelParams.toLocaleString()} params`
-        : "PyTorch · connected"
+        ? `YUGMA · ${modelParams.toLocaleString()} params`
+        : "YUGMA · connected"
       : backendStatus === "offline"
         ? "Offline fallback"
         : "Connecting…";
@@ -259,7 +259,7 @@ export function App() {
       <header className="sticky top-0 z-20 flex items-center justify-between px-5 py-3.5">
         <div className="flex items-center gap-2.5">
           <span className="size-2 rounded-full bg-foreground/80" aria-hidden="true" />
-          <span className="text-sm font-semibold tracking-tight">my-ai</span>
+          <span className="text-sm font-semibold tracking-tight">YUGMA</span>
           <span className="rounded-full border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
             {statusLabel}
           </span>
@@ -296,18 +296,18 @@ export function App() {
         {!hasMessages ? (
           <div className="flex flex-1 flex-col items-center justify-center pb-16">
             <h1 className="mb-2 text-2xl font-medium tracking-tight text-foreground">
-              How can I help?
+              Ask YUGMA anything
             </h1>
             <p className="mb-7 text-center text-sm text-muted-foreground">
-              Ask about any Indian/US state or states of matter, teach with{" "}
-              <code className="rounded bg-muted px-1.5 py-0.5 text-xs">learn: ...</code>, or try{" "}
+              Trained for students (study tips, Math, CS, Science, interviews) &amp; states · try{" "}
+              <code className="rounded bg-muted px-1.5 py-0.5 text-xs">student topics</code> or{" "}
               <code className="rounded bg-muted px-1.5 py-0.5 text-xs">calculate 12 * 8</code>
             </p>
             <div className="flex w-full justify-center">
               <PromptInput
-                models={LOCAL_MODELS}
+                models={YUGMA_MODELS}
                 onSubmit={handleSendMessage}
-                placeholder="Ask anything..."
+                placeholder="Ask YUGMA anything..."
               />
             </div>
           </div>
@@ -375,7 +375,7 @@ export function App() {
               {isThinking && (
                 <div className="flex justify-start">
                   <div className="rounded-2xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
-                    Thinking…
+                    YUGMA is thinking…
                   </div>
                 </div>
               )}
@@ -384,9 +384,9 @@ export function App() {
 
             <div className="sticky bottom-0 flex w-full justify-center bg-gradient-to-t from-neutral-50 via-neutral-50/95 to-transparent pt-3 pb-6 dark:from-background dark:via-background/95">
               <PromptInput
-                models={LOCAL_MODELS}
+                models={YUGMA_MODELS}
                 onSubmit={handleSendMessage}
-                placeholder="Ask anything..."
+                placeholder="Ask YUGMA anything..."
               />
             </div>
           </>
