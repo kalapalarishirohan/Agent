@@ -295,14 +295,9 @@ export function App() {
       <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col px-4">
         {!hasMessages ? (
           <div className="flex flex-1 flex-col items-center justify-center pb-16">
-            <h1 className="mb-2 text-2xl font-medium tracking-tight text-foreground">
+            <h1 className="mb-6 text-2xl font-medium tracking-tight text-foreground">
               Ask YUGMA anything
             </h1>
-            <p className="mb-7 text-center text-sm text-muted-foreground">
-              Trained for students (study tips, Math, CS, Science, interviews) &amp; states · try{" "}
-              <code className="rounded bg-muted px-1.5 py-0.5 text-xs">student topics</code> or{" "}
-              <code className="rounded bg-muted px-1.5 py-0.5 text-xs">calculate 12 * 8</code>
-            </p>
             <div className="flex w-full justify-center">
               <PromptInput
                 models={YUGMA_MODELS}
