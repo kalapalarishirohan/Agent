@@ -1,0 +1,9 @@
+[package]
+name = "yugma"
+version = "0.1.0"
+edition = "2024"
+description = "Terminal CLI for the YUGMA from-scratch PyTorch AI model"
+
+[[bin]]
+name = "yugma"
+path = "src/main.rs"
